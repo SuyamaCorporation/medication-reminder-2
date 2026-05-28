@@ -1,0 +1,182 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>服薬リマインダー</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  body {
+    background: linear-gradient(135deg, #4c1d24 0%, #831843 50%, #fbcfe8 100%);
+    min-height: 100vh;
+    font-family: system-ui, -apple-system, sans-serif;
+    color: #fce7f3;
+  }
+  .card { background: rgba(76, 5, 25, 0.6); backdrop-filter: blur(8px); border: 1px solid rgba(244, 114, 182, 0.3); }
+  input, select {
+    background: rgba(15, 5, 10, 0.5);
+    border: 1px solid rgba(244, 114, 182, 0.4);
+    color: #fce7f3;
+  }
+  input:focus, select:focus { outline: 2px solid #f9a8d4; }
+  @keyframes popCheck {
+    0% { transform: scale(0.6); opacity: 0; }
+    60% { transform: scale(1.3); opacity: 1; }
+    100% { transform: scale(1); }
+  }
+  .pop-check { animation: popCheck 0.5s ease-out; }
+  .pill-row { transition: all 0.3s; }
+  .taken { background: rgba(190, 24, 93, 0.4) !important; opacity: 0.7; }
+  .taken .pill-name { text-decoration: line-through; }
+  .time-pill {
+    display: inline-block;
+    background: rgba(244, 114, 182, 0.2);
+    color: #fbcfe8;
+    padding: 2px 10px;
+    border-radius: 999px;
+    font-size: 12px;
+    margin: 2px;
+  }
+</style>
+</head>
+<body class="p-4 md:p-8">
+<div class="max-w-3xl mx-auto">
+  <header class="text-center mb-6">
+    <h1 class="text-3xl font-bold text-pink-200 mb-1">服薬リマインダー</h1>
+    <p class="text-pink-300 text-sm">本日の服薬を記録・忘れず管理</p>
+  </header>
+
+  <section class="card rounded-xl p-5 mb-6">
+    <h2 class="text-lg font-semibold text-pink-200 mb-3">薬を追加</h2>
+    <div class="grid md:grid-cols-3 gap-3">
+      <input id="medName" type="text" placeholder="薬剤名（例: ロキソニン）" class="px-3 py-2 rounded-lg" aria-label="薬剤名">
+      <input id="medDose" type="text" placeholder="用量（例: 1錠）" class="px-3 py-2 rounded-lg" aria-label="用量">
+      <input id="medTimes" type="text" placeholder="時刻 カンマ区切り 08:00,20:00" class="px-3 py-2 rounded-lg" aria-label="服用時刻（カンマ区切り）">
+    </div>
+    <button id="addMedBtn" class="mt-3 bg-pink-500 hover:bg-pink-400 text-white font-bold px-5 py-2 rounded-lg transition" aria-label="薬を追加">＋ 追加</button>
+  </section>
+
+  <section class="card rounded-xl p-5 mb-6" aria-live="polite">
+    <h2 class="text-lg font-semibold text-pink-200 mb-3">本日の服薬予定 <span id="todayDate" class="text-xs text-pink-300"></span></h2>
+    <div id="todayList" class="space-y-2"></div>
+  </section>
+
+  <section class="card rounded-xl p-5 mb-6">
+    <h2 class="text-lg font-semibold text-pink-200 mb-3">服用履歴（直近7日）</h2>
+    <div id="historyList" class="space-y-2 text-sm"></div>
+  </section>
+
+  <footer class="text-center text-xs text-pink-300/70 mt-8 pb-4">
+    ※ 本アプリは服薬の自己管理補助です。医療アドバイスではありません。処方・用量は必ず医師・薬剤師にご確認ください。
+  </footer>
+</div>
+
+<script>
+  const escapeHtml = s => String(s).replace(/[&<>"']/g, c => ({"&":"&amp;","<":"&lt;",">":"&gt;","\"":"&quot;","'":"&#39;"}[c]));
+  const MED_KEY = 'medication-reminder:medications';
+  const REC_KEY = 'medication-reminder:records';
+
+  let meds = [];
+  let records = {}; // { 'YYYY-MM-DD': { 'medId|time': true } }
+
+  function load() {
+    try { meds = JSON.parse(localStorage.getItem(MED_KEY) || '[]'); } catch(e) { meds = []; }
+    try { records = JSON.parse(localStorage.getItem(REC_KEY) || '{}'); } catch(e) { records = {}; }
+  }
+  function save() {
+    localStorage.setItem(MED_KEY, JSON.stringify(meds));
+    localStorage.setItem(REC_KEY, JSON.stringify(records));
+  }
+
+  function todayKey() {
+    const d = new Date();
+    return d.getFullYear() + '-' + String(d.getMonth()+1).padStart(2,'0') + '-' + String(d.getDate()).padStart(2,'0');
+  }
+
+  function addMed() {
+    const name = document.getElementById('medName').value.trim();
+    const dose = document.getElementById('medDose').value.trim();
+    const timesRaw = document.getElementById('medTimes').value.trim();
+    if (!name) { alert('薬剤名は必須です'); return; }
+    const times = timesRaw.split(',').map(t => t.trim()).filter(t => /^\d{1,2}:\d{2}$/.test(t));
+    if (times.length === 0) { alert('服用時刻を 08:00 形式で入力'); return; }
+    meds.push({ id: Date.now() + '-' + Math.random().toString(36).slice(2,7), name, dose: dose || '1回分', times });
+    save(); render();
+    document.getElementById('medName').value = '';
+    document.getElementById('medDose').value = '';
+    document.getElementById('medTimes').value = '';
+  }
+
+  function toggle(medId, time) {
+    const day = todayKey();
+    if (!records[day]) records[day] = {};
+    const k = medId + '|' + time;
+    if (records[day][k]) { delete records[day][k]; }
+    else { records[day][k] = new Date().toISOString(); }
+    save(); render(true, medId + '|' + time);
+  }
+
+  function delMed(medId) {
+    if (!confirm('削除しますか？履歴は保持されます')) return;
+    meds = meds.filter(m => m.id !== medId);
+    save(); render();
+  }
+
+  function render(animKey = false, animTarget = '') {
+    document.getElementById('todayDate').textContent = '（' + todayKey() + '）';
+    const day = todayKey();
+    const todayRec = records[day] || {};
+
+    const todayList = document.getElementById('todayList');
+    if (meds.length === 0) {
+      todayList.innerHTML = '<p class="text-pink-300/70 text-sm">薬が登録されていません。上のフォームから追加してください。</p>';
+    } else {
+      const rows = [];
+      meds.forEach(m => {
+        m.times.forEach(t => {
+          const k = m.id + '|' + t;
+          const isTaken = !!todayRec[k];
+          const animCls = (animKey && animTarget === k) ? 'pop-check' : '';
+          rows.push({ time: t, html: `
+            <div class="pill-row flex items-center justify-between bg-rose-900/40 rounded-lg p-3 ${isTaken?'taken':''}" data-key="${escapeHtml(k)}">
+              <div class="flex-1">
+                <div class="text-xs text-pink-300">${escapeHtml(t)}</div>
+                <div class="pill-name font-semibold text-pink-100">${escapeHtml(m.name)} <span class="text-xs text-pink-300">${escapeHtml(m.dose)}</span></div>
+              </div>
+              <div class="flex items-center gap-2">
+                <button class="toggleBtn ${animCls} ${isTaken?'bg-emerald-500':'bg-pink-600 hover:bg-pink-500'} text-white px-3 py-1 rounded-full text-sm" data-med="${escapeHtml(m.id)}" data-time="${escapeHtml(t)}" aria-label="${isTaken?'未服用に戻す':'服用済にする'}">${isTaken?'✓ 済':'未'}</button>
+                <button class="delBtn text-pink-300/50 hover:text-pink-200 text-xs" data-med="${escapeHtml(m.id)}" aria-label="${escapeHtml(m.name)}を削除">✕</button>
+              </div>
+            </div>` });
+        });
+      });
+      rows.sort((a,b) => a.time.localeCompare(b.time));
+      todayList.innerHTML = rows.map(r => r.html).join('');
+      todayList.querySelectorAll('.toggleBtn').forEach(b => b.addEventListener('click', () => toggle(b.dataset.med, b.dataset.time)));
+      todayList.querySelectorAll('.delBtn').forEach(b => b.addEventListener('click', () => delMed(b.dataset.med)));
+    }
+
+    const hist = document.getElementById('historyList');
+    const days = Object.keys(records).sort().reverse().slice(0, 7);
+    if (days.length === 0) {
+      hist.innerHTML = '<p class="text-pink-300/70 text-sm">記録なし</p>';
+    } else {
+      hist.innerHTML = days.map(d => {
+        const entries = Object.keys(records[d] || {});
+        const lines = entries.map(k => {
+          const [id, t] = k.split('|');
+          const m = meds.find(x => x.id === id);
+          const name = m ? m.name : '(削除済)';
+          return `<span class="time-pill">${escapeHtml(t)} ${escapeHtml(name)}</span>`;
+        }).join('');
+        return `<div class="bg-rose-900/30 rounded-lg p-2"><div class="text-xs text-pink-300 mb-1">${escapeHtml(d)} (${entries.length}回)</div><div>${lines || '<span class="text-pink-300/50 text-xs">記録なし</span>'}</div></div>`;
+      }).join('');
+    }
+  }
+
+  document.getElementById('addMedBtn').addEventListener('click', addMed);
+  load();
+  render();
+</script>
+</body>
+</html>
